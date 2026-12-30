@@ -1,12 +1,12 @@
 # dns-searcher
 
-Finds working DNS servers in an IP range, over TCP.
+Finds working DNS servers in an IP range, over UDP or TCP.
 
 It goes through every address in the range once, in random order. For each one it:
 
-1. connects to TCP port 53
-2. asks for the IP address of `google.com`, or another name you choose
-3. prints the server if it gives a real answer
+1. asks port 53 for the IP address of `google.com`, or another name you choose
+2. asks once more if there is no answer, because UDP packets can get lost
+3. prints and saves the server if it gives a real answer
 
 Needs Python 3.8 or newer. There is nothing else to install.
 
@@ -15,17 +15,19 @@ Needs Python 3.8 or newer. There is nothing else to install.
 ## Usage
 
 ```
-python dns_searcher.py RANGE [-n 200] [-d google.com] [--timeout 3]
+python dns_searcher.py RANGE [-n 300] [-d google.com] [-t 1] [-o working_dns.txt] [--tcp]
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
-| `RANGE` | IP range such as `192.168.0.0/20`, or `192.168` for `192.168.0.0/16`. The largest allowed is `/16`. | required |
-| `-n`, `--workers` | how many connections to run at once; more is faster | 200 |
+| `RANGE` | IP range such as `192.168.0.0/20`. Short forms: `192.168` is a whole `/16`, `192.168.5` is a `/24`. The largest allowed is `/16`. | required |
+| `-n`, `--workers` | how many servers to ask at once; more is faster | 300 |
 | `-d`, `--domain` | name to look up | `google.com` |
-| `--timeout` | seconds to wait for each step | 3 |
+| `-t`, `--timeout` | seconds to wait for an answer | 1 |
+| `-o`, `--output` | results are added to the end of this file | `working_dns.txt` |
+| `--tcp` | ask over TCP instead of UDP; finds fewer servers | off |
 
-Look up another name with 500 connections at once:
+Look up another name, asking 500 servers at once:
 
 ```
 python dns_searcher.py 192.168.0.0/20 -n 500 -d example.com
@@ -65,22 +67,23 @@ python dns_searcher.py 94.102.176.0/20
 python dns_searcher.py 216.250.8.0/21
 ```
 
-With the default settings, a mostly silent range takes about 2 minutes for 8,192 addresses, 1 minute for 4,096 and 30 seconds for 2,048.
+With the default settings, a mostly silent range takes about 30 seconds for 8,192 addresses, 15 seconds for 4,096 and 7 seconds for 2,048.
 
 ## Output
 
 Example (made-up addresses):
 
 ```
+Scanning 4,096 addresses for google.com over UDP
 192.0.2.10	142.250.1.100, 142.250.1.101
-Done: 1 working DNS servers for google.com
+Done: 1 working DNS servers, saved to working_dns.txt
 ```
 
 Each line is a working server and the IPs it returned. The IPs are not checked to be the real ones.
 
-Servers that fail are not shown. An answer of `127.0.0.1` counts as failed, because it means the server blocks the name.
+Servers that fail are not shown. An answer of `127.0.0.1` (or anything starting with `127.`) or `0.0.0.0` counts as failed, because it means the server blocks the name.
 
-Servers that answer DNS only over UDP are not found.
+If you find nothing at all, your own network may block port 53. Check with `nslookup google.com 8.8.8.8`.
 
 ## Test
 

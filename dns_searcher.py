@@ -1,7 +1,8 @@
-"""Find working DNS servers in an IP range, over TCP.
+"""Find working DNS servers in an IP range.
 
-Usage: python dns_searcher.py 192.168.0.0/20 [-n 200] [-d google.com] [--timeout 3]
+Usage: python dns_searcher.py 192.168.0.0/20 [-n 300] [-d google.com] [-t 1] [--tcp]
        python dns_searcher.py 192.168          (same as 192.168.0.0/16)
+       python dns_searcher.py 192.168.5        (same as 192.168.5.0/24)
 Scan only networks you own or have permission to test.
 """
 import argparse
@@ -48,54 +49,82 @@ def parse_response(msg, txid):
         raise ValueError("malformed DNS reply") from None
     if not ips:
         raise ValueError("no A records")
-    if "127.0.0.1" in ips:  # a server that blocks the domain answers with this
-        raise ValueError("blocked answer")
+    if any(ip.startswith("127.") or ip == "0.0.0.0" for ip in ips):
+        raise ValueError("blocked answer")  # servers that block the domain answer with these
     return ips
 
 
-async def ask(reader, writer, domain):
-    txid = random.randrange(65536)
-    query = build_query(txid, domain)
-    writer.write(struct.pack(">H", len(query)) + query)  # DNS over TCP has a length prefix
-    await writer.drain()
-    size = struct.unpack(">H", await reader.readexactly(2))[0]
-    return parse_response(await reader.readexactly(size), txid)
+class UDPReply(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.reply = asyncio.get_running_loop().create_future()
+
+    def datagram_received(self, data, addr):
+        if not self.reply.done():
+            self.reply.set_result(data)
+
+    def error_received(self, exc):
+        if not self.reply.done():
+            self.reply.set_exception(exc)
 
 
-async def probe(ip, domain, timeout, port=53):
-    """Return the A records, or None if this is not a working DNS server."""
+async def ask_udp(ip, port, query, timeout):
+    loop = asyncio.get_running_loop()
+    transport, protocol = await loop.create_datagram_endpoint(UDPReply, remote_addr=(ip, port))
+    transport.sendto(query)
+    # UDP packets get lost, so ask once more halfway through the wait
+    again = loop.call_later(timeout / 2, transport.sendto, query)
     try:
-        reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout)
-    except (OSError, asyncio.TimeoutError):
-        return None
+        return await asyncio.wait_for(protocol.reply, timeout)
+    finally:
+        again.cancel()
+        transport.close()
+
+
+async def ask_tcp(ip, port, query, timeout):
+    reader, writer = await asyncio.wait_for(asyncio.open_connection(ip, port), timeout)
     try:
-        return await asyncio.wait_for(ask(reader, writer, domain), timeout)
-    except (OSError, asyncio.TimeoutError, EOFError, ValueError):
-        return None
+        writer.write(struct.pack(">H", len(query)) + query)  # DNS over TCP has a length prefix
+        size = struct.unpack(">H", await asyncio.wait_for(reader.readexactly(2), timeout))[0]
+        return await asyncio.wait_for(reader.readexactly(size), timeout)
     finally:
         writer.close()
 
 
-async def scan(network, domain, workers, timeout):
+async def probe(ip, domain, timeout, tcp=False, port=53):
+    """Return the A records, or None if this is not a working DNS server."""
+    txid = random.randrange(65536)
+    ask = ask_tcp if tcp else ask_udp
+    try:
+        return parse_response(await ask(ip, port, build_query(txid, domain), timeout), txid)
+    except (OSError, asyncio.TimeoutError, EOFError, ValueError):
+        return None
+
+
+async def scan(network, domain, workers, timeout, tcp, output):
     size = network.num_addresses
     hosts = iter(random.sample(range(size), size))  # every address once, random order
     working = 0
+    print(f"Scanning {size:,} addresses for {domain} over {'TCP' if tcp else 'UDP'}", flush=True)
 
     async def worker():
         nonlocal working
         for i in hosts:
             ip = str(network[i])
-            answers = await probe(ip, domain, timeout)
+            answers = await probe(ip, domain, timeout, tcp)
             if answers:
                 working += 1
-                print(f"{ip}\t{', '.join(answers)}", flush=True)
+                line = f"{ip}\t{', '.join(answers)}"
+                print(line, flush=True)
+                print(line, file=output, flush=True)
 
     await asyncio.gather(*(worker() for _ in range(workers)))
-    print(f"Done: {working} working DNS servers for {domain}")
+    print(f"Done: {working} working DNS servers, saved to {output.name}")
 
 
 def ip_range(text):
-    network = ipaddress.IPv4Network(text if "/" in text else f"{text}.0.0/16")
+    if "/" not in text:
+        text += {1: ".0.0/16", 2: ".0/24"}.get(text.count("."), "")
+    network = ipaddress.IPv4Network(text, strict=False)
     if network.prefixlen < 16:
         raise argparse.ArgumentTypeError("range too big, /16 is the largest allowed")
     return network
@@ -110,14 +139,17 @@ def domain_name(text):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("network", type=ip_range, metavar="range", help="e.g. 192.168.0.0/20, or 192.168 for a whole /16")
-    ap.add_argument("-n", "--workers", type=int, default=200, help="connections at once, more is faster (default 200)")
+    ap.add_argument("network", type=ip_range, metavar="range", help="e.g. 192.168.0.0/20, 192.168 or 192.168.5")
+    ap.add_argument("-n", "--workers", type=int, default=300, help="servers asked at once, more is faster (default 300)")
     ap.add_argument("-d", "--domain", type=domain_name, default="google.com", help="name to look up (default google.com)")
-    ap.add_argument("--timeout", type=float, default=3, help="seconds per step (default 3)")
+    ap.add_argument("-t", "--timeout", type=float, default=1, help="seconds to wait for an answer (default 1)")
+    ap.add_argument("-o", "--output", default="working_dns.txt", help="results are added to this file (default working_dns.txt)")
+    ap.add_argument("--tcp", action="store_true", help="ask over TCP instead of UDP")
     args = ap.parse_args()
     if args.workers < 1:
         ap.error("-n must be 1 or more")
     try:
-        asyncio.run(scan(args.network, args.domain, args.workers, args.timeout))
+        with open(args.output, "a", encoding="utf-8") as output:
+            asyncio.run(scan(args.network, args.domain, args.workers, args.timeout, args.tcp, output))
     except KeyboardInterrupt:
         print("Stopped")
