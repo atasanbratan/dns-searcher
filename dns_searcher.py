@@ -1,6 +1,7 @@
-"""Find DNS servers in a.b.0.0 - a.b.255.255 that resolve google.com over TCP.
+"""Find DNS servers in an IP range that resolve google.com over TCP.
 
-Usage: python dns_searcher.py 192.168 [--workers 200] [--timeout 3]
+Usage: python dns_searcher.py 192.168.0.0/20 [--workers 200] [--timeout 3]
+       python dns_searcher.py 192.168          (same as 192.168.0.0/16)
 Scan only networks you own or have permission to test.
 """
 import argparse
@@ -76,7 +77,8 @@ async def probe(ip, timeout, port=53):
 
 
 async def scan(network, workers, timeout):
-    hosts = iter(random.sample(range(65536), 65536))  # every address once, random order
+    size = network.num_addresses
+    hosts = iter(random.sample(range(size), size))  # every address once, random order
     opened = working = 0
 
     async def worker():
@@ -93,13 +95,16 @@ async def scan(network, workers, timeout):
     print(f"Done: {opened} with port 53 open, {working} resolved {DOMAIN}")
 
 
-def prefix(text):
-    return ipaddress.IPv4Network(f"{text}.0.0/16")
+def ip_range(text):
+    network = ipaddress.IPv4Network(text if "/" in text else f"{text}.0.0/16")
+    if network.prefixlen < 16:
+        raise argparse.ArgumentTypeError("range too big, /16 is the largest allowed")
+    return network
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("network", type=prefix, metavar="a.b", help="first two numbers, e.g. 192.168")
+    ap.add_argument("network", type=ip_range, metavar="range", help="e.g. 192.168.0.0/20, or 192.168 for a whole /16")
     ap.add_argument("--workers", type=int, default=200, help="connections at once (default 200)")
     ap.add_argument("--timeout", type=float, default=3, help="seconds per step (default 3)")
     args = ap.parse_args()

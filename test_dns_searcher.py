@@ -1,8 +1,9 @@
 """Offline check against a fake local DNS server: python test_dns_searcher.py"""
+import argparse
 import asyncio
 import struct
 
-from dns_searcher import probe
+from dns_searcher import ip_range, probe
 
 
 async def run(make_reply):
@@ -34,4 +35,14 @@ assert asyncio.run(run(good)) == ((True, "1.2.3.4"), None)  # None: closed port
 assert asyncio.run(run(refused))[0] == (False, "DNS error code 5")
 assert asyncio.run(run(lambda q: good(q)[:-8]))[0] == (False, "malformed DNS reply")
 assert asyncio.run(run(lambda q: b"xx"))[0] == (False, "malformed DNS reply")
+
+assert str(ip_range("192.168")) == "192.168.0.0/16"
+block = ip_range("95.85.96.0/19")
+assert (block.num_addresses, str(block[0]), str(block[-1])) == (8192, "95.85.96.0", "95.85.127.255")
+for bad in ("10.0.0.0/8", "95.85.97.0/19", "999.1"):  # too big, not a range start, not an IP
+    try:
+        ip_range(bad)
+    except (ValueError, argparse.ArgumentTypeError):
+        continue
+    raise AssertionError(bad)
 print("ok")
