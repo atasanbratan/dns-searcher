@@ -1,12 +1,12 @@
 # dns-searcher
 
-Finds DNS servers in an IP range that answer over TCP.
+Finds working DNS servers in an IP range, over TCP.
 
 It goes through every address in the range once, in random order. For each one it:
 
 1. connects to TCP port 53
-2. asks for the IP address of `google.com`
-3. prints the result if the port is open
+2. asks for the IP address of `google.com`, or another name you choose
+3. prints the server if it gives a real answer
 
 Needs Python 3.8 or newer. There is nothing else to install.
 
@@ -15,14 +15,21 @@ Needs Python 3.8 or newer. There is nothing else to install.
 ## Usage
 
 ```
-python dns_searcher.py RANGE [--workers 200] [--timeout 3]
+python dns_searcher.py RANGE [-n 200] [-d google.com] [--timeout 3]
 ```
 
 | Option | Meaning | Default |
 |---|---|---|
 | `RANGE` | IP range such as `192.168.0.0/20`, or `192.168` for `192.168.0.0/16`. The largest allowed is `/16`. | required |
-| `--workers` | how many connections to run at once | 200 |
+| `-n`, `--workers` | how many connections to run at once; more is faster | 200 |
+| `-d`, `--domain` | name to look up | `google.com` |
 | `--timeout` | seconds to wait for each step | 3 |
+
+Look up another name with 500 connections at once:
+
+```
+python dns_searcher.py 192.168.0.0/20 -n 500 -d example.com
+```
 
 Press Ctrl+C to stop.
 
@@ -65,13 +72,13 @@ With the default settings, a mostly silent range takes about 2 minutes for 8,192
 Example (made-up addresses):
 
 ```
-192.0.2.10	OK	142.250.1.100, 142.250.1.101
-192.0.2.77	FAIL	DNS error code 5
-Done: 2 with port 53 open, 1 resolved google.com
+192.0.2.10	142.250.1.100, 142.250.1.101
+Done: 1 working DNS servers for google.com
 ```
 
-- `OK`: the server resolved `google.com`. The IPs it returned are shown, but not checked to be Google's.
-- `FAIL`: port 53 is open, but there was no usable answer. Error code 5 means the server refused the query.
+Each line is a working server and the IPs it returned. The IPs are not checked to be the real ones.
+
+Servers that fail are not shown. An answer of `127.0.0.1` counts as failed, because it means the server blocks the name.
 
 Servers that answer DNS only over UDP are not found.
 
